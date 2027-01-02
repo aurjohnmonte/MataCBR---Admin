@@ -117,6 +117,10 @@ async function loadPhotos() {
   try {
     const qs = new URLSearchParams();
 
+    //check if there is a query called user
+    if(route.query['user']) owner.value = userName.value;
+    console.log("userName: ", owner.value);
+
     if (search.value.trim()) qs.append('search', search.value);
     if (category.value) qs.append('category', category.value);
     if (reports.value) qs.append('reports', reports.value);
@@ -195,7 +199,7 @@ const hasFilters = computed(
   () => search.value || category.value || reports.value || owner.value || location.value || userId.value,
 )
 const userName = computed(
-  () => source.value.find((p) => String(p.ownerId) === String(userId.value))?.owner ?? 'this user',
+  () => route.query['user']
 )
 
 function clearFilters() {
@@ -413,6 +417,14 @@ onBeforeUnmount(() => {
               <b v-else>{{ p.numReports }}</b>
             </span>
 
+            <span class="cell cell--ver">
+              <small>Verified</small>
+              <b v-if="Number(p.isVerified) === 1" class="ver-pill">
+                <CheckCircle2 :size="12" /> Verified
+              </b>
+              <b v-else class="ver-pill ver-pill--no">Not verified</b>
+            </span>
+
             <span class="chev"><ChevronRight :size="18" /></span>
           </button>
         </li>
@@ -561,7 +573,7 @@ ul { list-style: none; }
 
 .row {
   display: grid;
-  grid-template-columns: 75px minmax(180px, 1.8fr) 1.1fr 1.2fr 1.4fr 0.7fr 44px;
+  grid-template-columns: 75px minmax(180px, 1.8fr) 1.1fr 1.2fr 1.4fr 0.7fr 1fr 44px;
   align-items: center;
   gap: 16px;
   width: 100%;
@@ -591,6 +603,9 @@ ul { list-style: none; }
 .cell--eng .inline { gap: 14px; }
 .cell--eng .inline .inline { gap: 5px; }
 .rep-pill { align-self: flex-start; padding: 2px 8px; border-radius: 999px; background: #fbe4e2; color: #b4443f; }
+
+.ver-pill { display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; padding: 2px 8px; border-radius: 999px; background: var(--teal-soft); color: #0b6b55; white-space: nowrap; }
+.ver-pill--no { background: #eef3f5; color: #55707f; }
 
 .chev { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; color: #6b8a99; justify-self: end; }
 

@@ -1,13 +1,19 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { X, MoreHorizontal, MapPin, Eye, CheckCircle2, Flag } from 'lucide-vue-next'
+import Swal from 'sweetalert2'
 import { AppConfig } from '@/config/app'
+import EditPhotoModal from './EditPhotoModal.vue'
+
+import SupportPhotos from './SupportPhotos.vue'
+import UpdateStatusModal from './UpdateStatusModal.vue'
+const updatingStatus = ref(false)
 
 /*
  * props:  photo – the row clicked in the list
- * events: close, dismiss(photo), remove(photo)
- * API:    GET /api/admin/fetch-photo-moreInfo?captureId=:id
- *         -> { message, photoInfo: { comments: [], reacts: [] } }
+ * events: close, dismiss(photo), remove(photo), verify(photo), updated(photo)
+ * API:    GET   /api/admin/fetch-photo-moreInfo?captureId=:id
+ *         PATCH /api/admin/verify-photo   (change to match your backend)
  */
 
 const API_URL = AppConfig.appUrl
@@ -16,7 +22,7 @@ const IMAGE_BASE = 'https://dtuvnqkjrrpqchzltoip.supabase.co/storage/v1/object/p
 const props = defineProps({
   photo: { type: Object, required: true },
 })
-const emit = defineEmits(['close', 'dismiss', 'remove'])
+const emit = defineEmits(['close', 'dismiss', 'remove', 'verify', 'updated'])
 
 const remote = ref({})
 const loading = ref(false)
@@ -26,9 +32,60 @@ const menuOpen = ref(false)
 const confirmingRemove = ref(false)
 const copied = ref(false)
 const closeBtn = ref(null)
+const editing = ref(false)
+const edits = ref({})
+const verified = ref(false)
 
-const data = computed(() => ({ ...props.photo, ...remote.value }))
+const data = computed(() => ({ ...props.photo, ...edits.value, ...remote.value }))
 const imageUrl = computed(() => (data.value.photoPath ? IMAGE_BASE + data.value.photoPath : ''))
+const isVerified = computed(() => verified.value || Number(data.value.isVerified) === 1)
+
+/* ------------------------------ edit + verify ------------------------- */
+function onSaved(changes) {
+  edits.value = { ...edits.value, ...changes }
+  editing.value = false
+  updatingStatus.value = false
+  emit('updated', { ...props.photo, ...edits.value })
+}
+
+async function verifyPhoto() {
+  const photo = props.photo
+
+  const result = await Swal.fire({
+    title: 'Verify this photo?',
+    text: 'It will be marked as verified.',
+    icon: 'question',
+    showCancelButton: true,
+    confirmButtonText: 'Yes, verify',
+    confirmButtonColor: '#0f8f78',
+    reverseButtons: true,
+    heightAuto: false,
+    showLoaderOnConfirm: true,
+    allowOutsideClick: () => !Swal.isLoading(),
+    preConfirm: async () => {
+      try {
+        const captureId = photo.id;
+        const res = await fetch(`${API_URL}/api/admin/verify-photo`, {
+          method: 'PATCH',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(captureId),
+        })
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        return true
+      } catch (err) {
+        console.error(err)
+        Swal.showValidationMessage('Could not verify the photo. Please try again.')
+        return false
+      }
+    },
+  })
+
+  if (!result.isConfirmed) return
+  verified.value = true
+  emit('verify', photo)
+  Swal.fire({ title: 'Verified', icon: 'success', timer: 1500, showConfirmButton: false, heightAuto: false })
+}
 
 /* -------------------------------- details ----------------------------- */
 function formatDateTime(value) {
@@ -43,13 +100,14 @@ function formatDateTime(value) {
 }
 
 // Turns the API payload into the shape the template uses
-function toDetails({ comments = [], reacts = [] }) {
+function toDetails({ comments = [], reacts = [], supportPhotos }) {
   const toReact = (r) => ({
     id: r.id,
     user: r.reactorUsername ?? `User #${r.reactBy}`,
     ago: formatDateTime(r.reactAt),
     reason: r.category,
     message: r.details,
+    supportPhotos: supportPhotos ?? props.photo.supportPhotos ?? [],
   })
 
   const reportList = reacts.filter((r) => r.type === 'report').map(toReact)
@@ -99,6 +157,10 @@ watch(
     tab.value = 'reports'
     confirmingRemove.value = false
     menuOpen.value = false
+    editing.value = false
+    updatingStatus.value = false
+    edits.value = {}
+    verified.value = false
 
     const controller = new AbortController()
     onCleanup(() => controller.abort())
@@ -148,8 +210,10 @@ async function copyLink() {
 
 /* -------------------------- keyboard + scroll lock -------------------- */
 function onKey(e) {
-  if (e.key !== 'Escape') return
+  if (e.key !== 'Escape' || Swal.isVisible()) return
   if (menuOpen.value) menuOpen.value = false
+  else if (updatingStatus.value) updatingStatus.value = false
+  else if (editing.value) editing.value = false
   else emit('close')
 }
 
@@ -167,9 +231,25 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <div class="overlay" @click.self="emit('close')">
-      <aside class="panel" role="dialog" aria-modal="true" aria-labelledby="panel-title" @click="menuOpen = false">
-        <!-- Header -->
+    <div class="overlay" @click.self="!editing && !updatingStatus && emit('close')">
+
+      <EditPhotoModal
+        v-if="editing"
+        :key="photo.id"
+        :photo="data"
+        @close="editing = false"
+        @saved="onSaved"
+      />
+
+      <UpdateStatusModal
+        v-if="updatingStatus"
+        :key="photo.id"
+        :photo="data"
+        @close="updatingStatus = false"
+        @saved="onSaved"
+      />
+
+      <aside class="panel" role="dialog" :aria-modal="!editing && !updatingStatus" aria-labelledby="panel-title" @click="menuOpen = false">
         <header class="panel__head">
           <div>
             <span class="eyebrow">Photo details</span>
@@ -181,15 +261,19 @@ onBeforeUnmount(() => {
         </header>
 
         <div class="panel__body">
-          <!-- Image -->
           <div class="hero" :class="`tone-${data.tone ?? 'water'}`">
             <img v-if="imageUrl" :src="imageUrl" :alt="data.title" />
           </div>
 
           <div class="content">
-            <!-- Title block -->
             <div class="title-row">
-              <span class="tag">{{ data.tagname }}</span>
+              <div class="badges">
+                <span class="tag">{{ data.tagname }}</span>
+                <span class="ver-pill" :class="{ 'ver-pill--no': !isVerified }">
+                  <CheckCircle2 v-if="isVerified" :size="12" />
+                  {{ isVerified ? 'Verified' : 'Not verified' }}
+                </span>
+              </div>
 
               <div class="menu-wrap">
                 <button
@@ -221,9 +305,18 @@ onBeforeUnmount(() => {
               <MapPin :size="14" />
               Cabadbaran City, ADN 8605<template v-if="data.capturedAt"> · {{ formatDateTime(data.capturedAt) }}</template>
             </p>
+            <dl class="status">
+              <div>
+                <dt>General status</dt>
+                <dd>{{ data.generalStatusName || 'Not set' }}</dd>
+              </div>
+              <div>
+                <dt>Specific status</dt>
+                <dd>{{ data.specificStatusName || 'Not set' }}</dd>
+              </div>
+            </dl>
             <p v-if="data.description" class="desc">{{ data.description }}</p>
 
-            <!-- Stats -->
             <dl class="stats">
               <div>
                 <Eye :size="20" class="stats__icon" />
@@ -239,7 +332,12 @@ onBeforeUnmount(() => {
               </div>
             </dl>
 
-            <!-- Tabs -->
+            <SupportPhotos
+              :photos="data.supportPhotos ?? []"
+              :image-base="IMAGE_BASE"
+              :loading="loading"
+            />
+            
             <div class="tabs" role="tablist">
               <button
                 v-for="t in tabs"
@@ -276,9 +374,16 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <!-- Footer -->
         <footer class="panel__foot">
           <template v-if="!confirmingRemove">
+            <button type="button" class="btn btn--edit"
+              @click="updatingStatus = false; editing = true">Edit</button>
+
+            <button type="button" class="btn" :disabled="loading"
+              @click="editing = false; updatingStatus = true">Update status</button>
+            <button type="button" class="btn btn--verify" :disabled="isVerified" @click="verifyPhoto">
+              {{ isVerified ? 'Verified' : 'Verify' }}
+            </button>
             <button type="button" class="btn" :disabled="!data.numReports" @click="emit('dismiss', photo)">
               Dismiss reports
             </button>
@@ -296,6 +401,13 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.status { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 14px; }
+.status > div { padding: 10px 14px; border-radius: 10px; background: #f3f7f8; }
+.status dt { font-size: 10.5px; color: var(--muted); }
+.status dd { margin-top: 4px; font-size: 13px; font-weight: 600; }
+.badges { display: flex; align-items: center; gap: 8px; }
+.ver-pill { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 999px; background: #e0f3ee; color: #0b6b55; font-size: 10.5px; font-weight: 600; }
+.ver-pill--no { background: #eef3f5; color: #55707f; }
 .overlay {
   --ink: #0f2a3a;
   --muted: #6b8a99;
@@ -393,11 +505,13 @@ ul { list-style: none; }
 .feed .feed__empty { display: block; padding: 28px 0; border-bottom: 0; text-align: center; font-size: 12px; color: var(--muted); }
 
 /* Footer */
-.panel__foot { display: flex; justify-content: flex-end; align-items: center; gap: 10px; padding: 14px 18px; border-top: 1px solid var(--line); }
+.panel__foot { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 10px; padding: 14px 18px; border-top: 1px solid var(--line); }
 .confirm-text { margin-right: auto; font-size: 12.5px; font-weight: 600; }
 .btn { height: 40px; padding: 0 16px; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--ink); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
 .btn:hover:not(:disabled) { background: #f3f6f7; }
 .btn:disabled { color: #a9bac3; cursor: not-allowed; }
+.btn--edit { margin-right: auto; }
+.btn--verify:not(:disabled) { border-color: var(--teal); color: var(--teal); }
 .btn--danger { border-color: var(--red); background: var(--red); color: #fff; }
 .btn--danger:hover:not(:disabled) { background: #b53a35; }
 

@@ -310,7 +310,7 @@ onBeforeUnmount(() => {
               </td>
               <td>
                 <router-link
-                  :to="{ path: '/admin/shared-photos', query: { user: u.id } }"
+                  :to="{ path: '/admin/shared-photos', query: { user: u.username } }"
                   class="photos"
                 >
                   {{ u.numSharedPhotos }} {{ u.numSharedPhotos === 1 ? 'photo' : 'photos' }}
